@@ -1,0 +1,367 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============ PLATFORM-LEVEL (no RLS on Tenant table) ============
+
+model Tenant {
+  id           String       @id @default(uuid()) @db.Uuid
+  name         String
+  slug         String       @unique
+  domain       String?      @unique
+  logoUrl      String?
+  primaryColor String?      @default("#000000")
+  status       TenantStatus @default(ACTIVE)
+  settings     Json         @default("{}")
+  createdAt    DateTime     @default(now())
+  updatedAt    DateTime     @updatedAt
+
+  users          User[]
+  products       Product[]
+  categories     Category[]
+  orders         Order[]
+  vendorProfiles VendorProfile[]
+}
+
+enum TenantStatus {
+  ACTIVE
+  SUSPENDED
+  PENDING
+}
+
+// ============ USERS & AUTH ============
+
+model User {
+  id            String   @id @default(uuid()) @db.Uuid
+  tenantId      String   @db.Uuid
+  email         String
+  passwordHash  String
+  firstName     String
+  lastName      String
+  role          UserRole
+  emailVerified Boolean  @default(false)
+  avatarUrl     String?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  tenant        Tenant         @relation(fields: [tenantId], references: [id])
+  vendorProfile VendorProfile?
+  refreshTokens RefreshToken[]
+  orders        Order[]
+  addresses     Address[]
+
+  @@unique([tenantId, email])
+  @@index([tenantId])
+}
+
+enum UserRole {
+  PLATFORM_ADMIN
+  VENDOR_ADMIN
+  CUSTOMER
+}
+
+model RefreshToken {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @db.Uuid
+  tokenHash String    @unique
+  expiresAt DateTime
+  revokedAt DateTime?
+  createdAt DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model Address {
+  id         String  @id @default(uuid()) @db.Uuid
+  userId     String  @db.Uuid
+  label      String?
+  line1      String
+  line2      String?
+  city       String
+  state      String
+  postalCode String
+  country    String  @default("US")
+  isDefault  Boolean @default(false)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+// ============ VENDORS ============
+
+model VendorProfile {
+  id              String       @id @default(uuid()) @db.Uuid
+  tenantId        String       @db.Uuid
+  userId          String       @unique @db.Uuid
+  businessName    String
+  description     String?
+  slug            String
+  logoUrl         String?
+  stripeAccountId String?      @unique
+  stripeOnboarded Boolean      @default(false)
+  commissionRate  Decimal      @default(10.00) @db.Decimal(5, 2)
+  status          VendorStatus @default(PENDING)
+  createdAt       DateTime     @default(now())
+  updatedAt       DateTime     @updatedAt
+
+  tenant     Tenant      @relation(fields: [tenantId], references: [id])
+  user       User        @relation(fields: [userId], references: [id])
+  products   Product[]
+  orderItems OrderItem[]
+  payouts    Payout[]
+
+  @@unique([tenantId, slug])
+  @@index([tenantId])
+}
+
+enum VendorStatus {
+  PENDING
+  APPROVED
+  SUSPENDED
+  REJECTED
+}
+
+// ============ PRODUCTS & INVENTORY ============
+
+model Category {
+  id        String @id @default(uuid()) @db.Uuid
+  tenantId  String @db.Uuid
+  name      String
+  slug      String
+  parentId  String? @db.Uuid
+  sortOrder Int    @default(0)
+  imageUrl  String?
+
+  tenant   Tenant             @relation(fields: [tenantId], references: [id])
+  parent   Category?          @relation("CategoryTree", fields: [parentId], references: [id])
+  children Category[]         @relation("CategoryTree")
+  products ProductCategory[]
+
+  @@unique([tenantId, slug])
+  @@index([tenantId])
+}
+
+model Product {
+  id             String        @id @default(uuid()) @db.Uuid
+  tenantId       String        @db.Uuid
+  vendorId       String        @db.Uuid
+  name           String
+  slug           String
+  description    String?
+  basePrice      Decimal       @db.Decimal(10, 2)
+  compareAtPrice Decimal?      @db.Decimal(10, 2)
+  status         ProductStatus @default(DRAFT)
+  metadata       Json          @default("{}")
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+
+  tenant     Tenant            @relation(fields: [tenantId], references: [id])
+  vendor     VendorProfile     @relation(fields: [vendorId], references: [id])
+  categories ProductCategory[]
+  variants   ProductVariant[]
+  images     ProductImage[]
+
+  @@unique([tenantId, slug])
+  @@index([tenantId])
+  @@index([vendorId])
+  @@index([tenantId, status])
+}
+
+enum ProductStatus {
+  DRAFT
+  ACTIVE
+  ARCHIVED
+}
+
+model ProductVariant {
+  id         String  @id @default(uuid()) @db.Uuid
+  productId  String  @db.Uuid
+  sku        String
+  name       String
+  price      Decimal @db.Decimal(10, 2)
+  attributes Json    @default("{}")
+  sortOrder  Int     @default(0)
+
+  product    Product     @relation(fields: [productId], references: [id], onDelete: Cascade)
+  inventory  Inventory?
+  orderItems OrderItem[]
+
+  @@unique([productId, sku])
+}
+
+model Inventory {
+  id         String @id @default(uuid()) @db.Uuid
+  variantId  String @unique @db.Uuid
+  quantity   Int    @default(0)
+  reserved   Int    @default(0)
+  lowStockAt Int    @default(5)
+
+  variant ProductVariant @relation(fields: [variantId], references: [id], onDelete: Cascade)
+}
+
+model ProductImage {
+  id        String  @id @default(uuid()) @db.Uuid
+  productId String  @db.Uuid
+  url       String
+  altText   String?
+  sortOrder Int     @default(0)
+
+  product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+}
+
+model ProductCategory {
+  productId  String @db.Uuid
+  categoryId String @db.Uuid
+
+  product  Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+  category Category @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+
+  @@id([productId, categoryId])
+}
+
+// ============ ORDERS ============
+
+model Order {
+  id                    String      @id @default(uuid()) @db.Uuid
+  tenantId              String      @db.Uuid
+  customerId            String      @db.Uuid
+  orderNumber           String      @unique
+  status                OrderStatus @default(PLACED)
+  subtotal              Decimal     @db.Decimal(10, 2)
+  tax                   Decimal     @db.Decimal(10, 2) @default(0)
+  shippingCost          Decimal     @db.Decimal(10, 2) @default(0)
+  total                 Decimal     @db.Decimal(10, 2)
+  currency              String      @default("usd")
+  shippingAddress       Json
+  stripePaymentIntentId String?     @unique
+  createdAt             DateTime    @default(now())
+  updatedAt             DateTime    @updatedAt
+
+  tenant   Tenant      @relation(fields: [tenantId], references: [id])
+  customer User        @relation(fields: [customerId], references: [id])
+  items    OrderItem[]
+  payments Payment[]
+
+  @@index([tenantId])
+  @@index([customerId])
+  @@index([tenantId, status])
+}
+
+enum OrderStatus {
+  PLACED
+  CONFIRMED
+  PARTIALLY_SHIPPED
+  SHIPPED
+  DELIVERED
+  CANCELLED
+  REFUNDED
+}
+
+model OrderItem {
+  id          String          @id @default(uuid()) @db.Uuid
+  orderId     String          @db.Uuid
+  vendorId    String          @db.Uuid
+  variantId   String          @db.Uuid
+  productName String
+  variantName String
+  quantity    Int
+  unitPrice   Decimal         @db.Decimal(10, 2)
+  totalPrice  Decimal         @db.Decimal(10, 2)
+  status      OrderItemStatus @default(PENDING)
+
+  order   Order          @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  vendor  VendorProfile  @relation(fields: [vendorId], references: [id])
+  variant ProductVariant @relation(fields: [variantId], references: [id])
+
+  @@index([orderId])
+  @@index([vendorId])
+}
+
+enum OrderItemStatus {
+  PENDING
+  CONFIRMED
+  SHIPPED
+  DELIVERED
+  CANCELLED
+  REFUNDED
+}
+
+// ============ PAYMENTS ============
+
+model Payment {
+  id                    String        @id @default(uuid()) @db.Uuid
+  orderId               String        @db.Uuid
+  stripePaymentIntentId String
+  amount                Decimal       @db.Decimal(10, 2)
+  currency              String        @default("usd")
+  status                PaymentStatus @default(PENDING)
+  metadata              Json          @default("{}")
+  createdAt             DateTime      @default(now())
+  updatedAt             DateTime      @updatedAt
+
+  order     Order      @relation(fields: [orderId], references: [id])
+  transfers Transfer[]
+
+  @@index([orderId])
+}
+
+enum PaymentStatus {
+  PENDING
+  SUCCEEDED
+  FAILED
+  REFUNDED
+  PARTIALLY_REFUNDED
+}
+
+model Transfer {
+  id               String         @id @default(uuid()) @db.Uuid
+  paymentId        String         @db.Uuid
+  vendorId         String         @db.Uuid
+  stripeTransferId String?        @unique
+  amount           Decimal        @db.Decimal(10, 2)
+  platformFee      Decimal        @db.Decimal(10, 2)
+  currency         String         @default("usd")
+  status           TransferStatus @default(PENDING)
+  createdAt        DateTime       @default(now())
+
+  payment Payment @relation(fields: [paymentId], references: [id])
+
+  @@index([paymentId])
+  @@index([vendorId])
+}
+
+enum TransferStatus {
+  PENDING
+  COMPLETED
+  FAILED
+  REVERSED
+}
+
+model Payout {
+  id             String       @id @default(uuid()) @db.Uuid
+  vendorId       String       @db.Uuid
+  stripePayoutId String?      @unique
+  amount         Decimal      @db.Decimal(10, 2)
+  currency       String       @default("usd")
+  status         PayoutStatus @default(PENDING)
+  arrivedAt      DateTime?
+  createdAt      DateTime     @default(now())
+
+  vendor VendorProfile @relation(fields: [vendorId], references: [id])
+
+  @@index([vendorId])
+}
+
+enum PayoutStatus {
+  PENDING
+  IN_TRANSIT
+  PAID
+  FAILED
+  CANCELLED
+}
